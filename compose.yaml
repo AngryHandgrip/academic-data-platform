@@ -1,0 +1,116 @@
+# Based on ckan/ckan-docker @ 7dcd4c1f3da14c9701870980d483d1d3de93d98c
+# AGPL-3.0-only. See UPSTREAM.md for local changes.
+name: spbu-ckan-local
+
+volumes:
+  ckan_storage:
+  pg_data:
+  solr_data:
+
+services:
+
+  ckan:
+    platform: linux/amd64
+    image: ckan/ckan-base:2.12.1
+    ports:
+      - "127.0.0.1:5000:5000"
+    # Set plugins before the base image performs its first db init.
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        ckan config-tool "$$CKAN_INI" "ckan.plugins = $$CKAN__PLUGINS"
+        exec /srv/app/start_ckan.sh
+    networks:
+      - ckannet
+      - dbnet
+      - solrnet
+      - redisnet
+    environment:
+      CKAN_SITE_ID: spbu-local
+      CKAN_SITE_URL: http://127.0.0.1:5000
+      CKAN_STORAGE_PATH: /var/lib/ckan
+      CKAN_SQLALCHEMY_URL: postgresql://ckan:${CKAN_DB_PASSWORD:?run start.py}@db/ckan
+      CKAN_SOLR_URL: http://solr:8983/solr/ckan
+      CKAN_REDIS_URL: redis://redis:6379/1
+      CKAN__PLUGINS: "envvars image_view text_view"
+      CKAN__VIEWS__DEFAULT_VIEWS: "image_view text_view"
+      CKAN___BEAKER__SESSION__SECRET: ${SESSION_SECRET:?run start.py}
+      CKAN___API_TOKEN__JWT__ENCODE__SECRET: string:${JWT_SECRET:?run start.py}
+      CKAN___API_TOKEN__JWT__DECODE__SECRET: string:${JWT_SECRET:?run start.py}
+      CKAN_SYSADMIN_NAME: ckan_admin
+      CKAN_SYSADMIN_EMAIL: ckan-admin@example.org
+      CKAN_SYSADMIN_PASSWORD: ${CKAN_SYSADMIN_PASSWORD:?run start.py}
+      CKAN_MAX_UPLOAD_SIZE_MB: "20"
+    depends_on:
+      db:
+        condition: service_healthy
+      solr:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ckan_storage:/var/lib/ckan
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "8", "http://127.0.0.1:5000/api/3/action/status_show"]
+      start_period: 90s
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  db:
+    image: postgres:16-alpine
+    networks:
+      - dbnet
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run start.py}
+      POSTGRES_DB: postgres
+      CKAN_DB_USER: ckan
+      CKAN_DB_PASSWORD: ${CKAN_DB_PASSWORD:?run start.py}
+      CKAN_DB: ckan
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/10_create_ckandb.sh:/docker-entrypoint-initdb.d/10_create_ckandb.sh:ro
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  solr:
+    platform: linux/amd64
+    networks:
+      - solrnet
+    image: ckan/ckan-solr:2.12-solr9
+    volumes:
+      - solr_data:/var/solr
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "url='http://127.0.0.1:8983/solr/ckan/schema/name?wt=json'; if command -v curl >/dev/null; then curl -fsS \"$$url\"; else wget -qO- \"$$url\"; fi | grep -qi ckan"]
+      interval: 5s
+      timeout: 6s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    image: redis:7.4-alpine
+    networks:
+      - redisnet
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "redis-cli", "PING"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+networks:
+  ckannet:
+  solrnet:
+    internal: true
+  dbnet:
+    internal: true
+  redisnet:
+    internal: true

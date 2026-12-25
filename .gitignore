@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+.bootstrapped
+__pycache__/
+downloads/
+*.log
